@@ -151,7 +151,7 @@ class tool_provider {
                 $tool['outputSchema'] = [
                     'type' => 'object',
                     'properties' => [
-                        'result' => self::build_schema($info->returns_desc),
+                        'result' => self::build_schema($info->returns_desc, true),
                     ],
                 ];
             }
@@ -166,14 +166,15 @@ class tool_provider {
      * Build a JSON Schema from an external description object.
      *
      * @param external_description|null $desc The external description.
+     * @param bool $isoutput Whether this describes a return value.
      * @return array JSON Schema representation.
      */
-    protected static function build_schema(?external_description $desc): array {
+    protected static function build_schema(?external_description $desc, bool $isoutput = false): array {
         if ($desc === null) {
             return ['type' => 'object', 'properties' => new stdClass()];
         }
 
-        $schema = self::generate_schema($desc);
+        $schema = self::generate_schema($desc, $isoutput);
         unset($schema['_required']);
 
         return $schema;
@@ -186,20 +187,24 @@ class tool_provider {
      * format compatible with MCP tool definitions.
      *
      * @param external_description $param The parameter description.
+     * @param bool $isoutput Whether this describes a return value.
      * @return array JSON Schema representation.
      */
-    protected static function generate_schema(external_description $param): array {
+    protected static function generate_schema(external_description $param, bool $isoutput = false): array {
         $type = self::get_schema_type($param);
         $schema = ['type' => $type];
+        if ($param->allownull == NULL_ALLOWED) {
+            $schema['type'] = [$type, 'null'];
+        }
+
+        // Moodle preserves the original scalar type of PARAM_RAW return values.
+        if ($isoutput && $param instanceof external_value && $param->type === PARAM_RAW) {
+            $schema = ['anyOf' => [$schema, ['type' => 'number'], ['type' => 'boolean']]];
+        }
 
         // Mark as internally required for parent structure processing.
         if ($param->required === VALUE_REQUIRED) {
             $schema['_required'] = true;
-        }
-
-        // Handling for nullable values and structures in JSON Schema.
-        if ($param->allownull == NULL_ALLOWED) {
-            $schema['type'] = [$type, 'null'];
         }
 
         // Handle external_value (simple types).
@@ -221,7 +226,7 @@ class tool_provider {
             $requiredfields = [];
 
             foreach ($param->keys as $key => $subparam) {
-                $subschema = self::generate_schema($subparam);
+                $subschema = self::generate_schema($subparam, $isoutput);
 
                 // Collect required fields at this level.
                 if (!empty($subschema['_required'])) {
@@ -247,7 +252,7 @@ class tool_provider {
 
         // Handle external_multiple_structure (array).
         if ($param instanceof external_multiple_structure) {
-            $itemschema = self::generate_schema($param->content);
+            $itemschema = self::generate_schema($param->content, $isoutput);
 
             // Remove required marker from array items (not applicable).
             unset($itemschema['_required']);
