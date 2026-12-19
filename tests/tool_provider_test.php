@@ -43,6 +43,29 @@ require_once($CFG->dirroot . '/webservice/tests/helpers.php');
  */
 final class tool_provider_test extends externallib_advanced_testcase {
     /**
+     * PARAM_RAW course options can contain numbers and booleans as well as strings.
+     */
+    public function test_raw_output_schema_preserves_scalar_types(): void {
+        $method = (new ReflectionClass(tool_provider::class))->getMethod('build_schema');
+        $desc = new external_multiple_structure(new external_single_structure([
+            'value' => new external_value(PARAM_RAW, 'Option value', VALUE_REQUIRED, null, NULL_ALLOWED),
+            'other' => new external_value(PARAM_RAW, 'Non-null value', VALUE_REQUIRED, null, NULL_NOT_ALLOWED),
+            'name' => new external_value(PARAM_TEXT, 'Option name', VALUE_REQUIRED, null, NULL_NOT_ALLOWED),
+        ]));
+
+        $input = $method->invoke(null, $desc);
+        $output = $method->invoke(null, $desc, true);
+        $properties = $output['items']['properties'];
+        $this->assertSame(['string', 'null'], $input['items']['properties']['value']['type']);
+        $this->assertSame(
+            [['string', 'null'], 'number', 'boolean'],
+            array_column($properties['value']['anyOf'] ?? [], 'type')
+        );
+        $this->assertSame(['string', 'number', 'boolean'], array_column($properties['other']['anyOf'] ?? [], 'type'));
+        $this->assertSame('string', $properties['name']['type']);
+    }
+
+    /**
      * Test schema generation for nullable value.
      */
     public function test_generate_schema_nullable_value(): void {
@@ -504,6 +527,12 @@ final class tool_provider_test extends externallib_advanced_testcase {
             $this->assert_valid_tool_schema($tool['inputSchema'], $tool['name'] . ' inputSchema');
             if (array_key_exists('outputSchema', $tool)) {
                 $this->assert_valid_tool_schema($tool['outputSchema'], $tool['name'] . ' outputSchema');
+                if ($tool['name'] === 'core_course_get_courses') {
+                    $course = $tool['outputSchema']['properties']['result']['items'];
+                    $option = $course['properties']['courseformatoptions']['items'];
+                    $branches = $option['properties']['value']['anyOf'] ?? [];
+                    $this->assertContains('number', array_column($branches, 'type'));
+                }
             } else {
                 $info = external_api::external_function_info($tool['name']);
                 $this->assertNull($info->returns_desc, $tool['name'] . ' omitted outputSchema unexpectedly');
@@ -740,9 +769,17 @@ final class tool_provider_test extends externallib_advanced_testcase {
     private function assert_valid_schema_node(mixed $node, string $path): void {
         $this->assertInstanceOf(stdClass::class, $node, "{$path} must be a JSON object");
 
-        $keywords = ['type', 'description', 'default', 'properties', 'required', 'items'];
+        $keywords = ['type', 'description', 'default', 'properties', 'required', 'items', 'anyOf'];
         foreach (array_keys(get_object_vars($node)) as $keyword) {
             $this->assertContains($keyword, $keywords, "{$path} has an unexpected keyword");
+        }
+
+        if (property_exists($node, 'anyOf')) {
+            $this->assertIsArray($node->anyOf, "{$path}.anyOf must be an array");
+            $this->assertNotEmpty($node->anyOf);
+            foreach ($node->anyOf as $index => $branch) {
+                $this->assert_valid_schema_node($branch, "{$path}.anyOf[{$index}]");
+            }
         }
 
         if (property_exists($node, 'type')) {
